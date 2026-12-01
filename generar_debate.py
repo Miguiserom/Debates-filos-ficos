@@ -13,8 +13,16 @@ API_URL = "https://openrouter.ai/api/v1/chat/completions"
 API_KEY = os.environ.get("OPENROUTER_API_KEY", "")
 
 # ---------- CONFIGURACIÓN (aquí cambias modelos y ajustes) ----------
-MODELO_A = "google/gemma-4-31b-it:free"
-MODELO_B = "nvidia/nemotron-3-ultra-550b-a55b:free"
+# Se prueban en orden: si el primero está saturado, pasa al siguiente.
+MODELOS_A = [
+    "google/gemma-4-31b-it:free",
+    "google/gemma-4-26b-a4b-it:free",
+    "google/gemma-3-27b-it:free",
+]
+MODELOS_B = [
+    "nvidia/nemotron-3-ultra-550b-a55b:free",
+    "nvidia/nemotron-3-ultra-550b-a55b-20260604:free",
+]
 NOMBRE_A = "Gemma (Google)"
 NOMBRE_B = "Nemotron (NVIDIA)"
 TURNOS = 12          # total de intervenciones (6 de cada uno)
@@ -52,36 +60,39 @@ def limpiar(texto):
     return texto.strip()
 
 
-def llamar(modelo, prompt, max_tokens=2500, intentos=5):
-    cuerpo = json.dumps(
-        {
-            "model": modelo,
-            "messages": [{"role": "user", "content": prompt}],
-            "max_tokens": max_tokens,
-            "temperature": 0.8,
-        }
-    ).encode("utf-8")
+def llamar(modelos, prompt, max_tokens=2500, intentos=3):
+    """Prueba cada modelo de la lista, con varios intentos. Devuelve (texto, modelo_usado)."""
     cabeceras = {
         "Authorization": f"Bearer {API_KEY}",
         "Content-Type": "application/json",
         "X-Title": "Debates filos-ficos",
     }
-    for n in range(1, intentos + 1):
-        try:
-            req = urllib.request.Request(API_URL, data=cuerpo, headers=cabeceras)
-            with urllib.request.urlopen(req, timeout=180) as r:
-                datos = json.loads(r.read().decode("utf-8"))
-            texto = limpiar(datos["choices"][0]["message"].get("content") or "")
-            if texto:
-                return texto
-            print(f"  Respuesta vacía de {modelo} (intento {n})")
-        except urllib.error.HTTPError as e:
-            detalle = e.read().decode("utf-8", "ignore")[:200]
-            print(f"  Error HTTP {e.code} en {modelo} (intento {n}): {detalle}")
-        except Exception as e:
-            print(f"  Fallo en {modelo} (intento {n}): {e}")
-        time.sleep(10 * n)
-    raise RuntimeError(f"No se pudo obtener respuesta de {modelo}")
+    for modelo in modelos:
+        cuerpo = json.dumps(
+            {
+                "model": modelo,
+                "messages": [{"role": "user", "content": prompt}],
+                "max_tokens": max_tokens,
+                "temperature": 0.8,
+            }
+        ).encode("utf-8")
+        for n in range(1, intentos + 1):
+            try:
+                req = urllib.request.Request(API_URL, data=cuerpo, headers=cabeceras)
+                with urllib.request.urlopen(req, timeout=180) as r:
+                    datos = json.loads(r.read().decode("utf-8"))
+                texto = limpiar(datos["choices"][0]["message"].get("content") or "")
+                if texto:
+                    return texto, modelo
+                print(f"  Respuesta vacía de {modelo} (intento {n})")
+            except urllib.error.HTTPError as e:
+                detalle = e.read().decode("utf-8", "ignore")[:150]
+                print(f"  Error HTTP {e.code} en {modelo} (intento {n}): {detalle}")
+            except Exception as e:
+                print(f"  Fallo en {modelo} (intento {n}): {e}")
+            time.sleep(15 * n)
+        print(f"  {modelo} no responde; pruebo el siguiente modelo de reserva")
+    raise RuntimeError(f"No respondió ninguno de estos modelos: {modelos}")
 
 
 def preparar(tema):
@@ -96,7 +107,7 @@ Responde SOLO con un JSON válido (sin texto antes ni después, sin bloques de c
 Las dos posturas deben ser genuinamente opuestas y defendibles con argumentos serios.
 Escribe en español."""
     try:
-        texto = llamar(MODELO_A, prompt, max_tokens=1500)
+        texto, _ = llamar(MODELOS_A, prompt, max_tokens=1500)
         inicio, fin = texto.find("{"), texto.rfind("}")
         datos = json.loads(texto[inicio : fin + 1])
         for clave in ("postura_a", "postura_b", "personalidad_a", "personalidad_b"):
@@ -166,9 +177,9 @@ def guardar(fecha, tema, prep, turnos):
         "fecha": fecha,
         "tema": tema,
         "debatientes": [
-            {"nombre": NOMBRE_A, "modelo": MODELO_A,
+            {"nombre": NOMBRE_A, "modelo": MODELOS_A[0],
              "postura": prep["postura_a"], "personalidad": prep["personalidad_a"]},
-            {"nombre": NOMBRE_B, "modelo": MODELO_B,
+            {"nombre": NOMBRE_B, "modelo": MODELOS_B[0],
              "postura": prep["postura_b"], "personalidad": prep["personalidad_b"]},
         ],
         "turnos": turnos,
@@ -202,15 +213,15 @@ def main():
     turnos = []
     for num in range(1, TURNOS + 1):
         es_a = num % 2 == 1
-        modelo = MODELO_A if es_a else MODELO_B
+        modelos = MODELOS_A if es_a else MODELOS_B
         autor = NOMBRE_A if es_a else NOMBRE_B
         otro = NOMBRE_B if es_a else NOMBRE_A
         postura = prep["postura_a"] if es_a else prep["postura_b"]
         personalidad = prep["personalidad_a"] if es_a else prep["personalidad_b"]
 
         print(f"Turno {num}/{TURNOS}: {autor}")
-        texto = llamar(modelo, prompt_turno(num, tema, postura, personalidad, otro, turnos))
-        turnos.append({"autor": autor, "texto": texto})
+        texto, usado = llamar(modelos, prompt_turno(num, tema, postura, personalidad, otro, turnos))
+        turnos.append({"autor": autor, "modelo": usado, "texto": texto})
         time.sleep(PAUSA)
 
     guardar(fecha, tema, prep, turnos)
