@@ -1,0 +1,38 @@
+name: Debate diario
+
+on:
+  schedule:
+    - cron: "0 6 * * *"      # cada día a las 6:00 UTC (7:00 u 8:00 en España)
+  workflow_dispatch:          # permite lanzarlo a mano
+    inputs:
+      tema:
+        description: "Tema (opcional; si lo dejas vacío se elige uno del banco)"
+        required: false
+        default: ""
+
+permissions:
+  contents: write
+
+jobs:
+  generar:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Generar debate
+        env:
+          OPENROUTER_API_KEY: ${{ secrets.OPENROUTER_API_KEY }}
+          TEMA: ${{ inputs.tema }}
+        run: python generar_debate.py
+
+      - name: Guardar en el repo
+        run: |
+          git config user.name "debate-bot"
+          git config user.email "debate-bot@users.noreply.github.com"
+          git add debates
+          git diff --cached --quiet || git commit -m "Debate del día"
+          git push
